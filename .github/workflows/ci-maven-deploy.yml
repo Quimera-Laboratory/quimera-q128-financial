@@ -1,0 +1,67 @@
+name: CI & Online Maven Repository Deploy
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-test-and-deploy:
+    name: Build, Verify & Deploy to Maven Repo
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+          cache: "sbt"
+
+      - name: Setup SBT
+        uses: sbt/setup-sbt@v1
+
+      - name: Compile & Run Full Test Suite (B3/BACEN/Q128 Parity & Zero-Heap)
+        run: sbt clean compile test
+
+      - name: Package Binary, Sources, Javadoc & POM
+        run: sbt package packageSrc packageDoc makePom
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: quimera-q128-financial-maven-artifacts
+          path: |
+            target/scala-2.12/*.jar
+            target/scala-2.12/*.pom
+
+      - name: Deploy to GitHub Packages Maven Repository
+        if: github.event_name != 'pull_request'
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: sbt publish
+
+      - name: Deploy to Sonatype Maven Central (Optional if Secrets Configured)
+        if: github.event_name != 'pull_request' && env.SONATYPE_USERNAME != '' && env.SONATYPE_PASSWORD != ''
+        env:
+          SONATYPE_USERNAME: ${{ secrets.SONATYPE_USERNAME }}
+          SONATYPE_PASSWORD: ${{ secrets.SONATYPE_PASSWORD }}
+        run: sbt publish

@@ -2,5 +2,20 @@
 *.tasty
 *.log
 
-# virtual machine crash logs, see http://www.java.com/en/download/help/error_hotspot.xml
+# Virtual machine crash logs
 hs_err_pid*
+
+# SBT & Maven build targets
+target/
+project/target/
+project/project/
+.bsp/
+.bloop/
+.metals/
+.scala-build/
+
+# IDEs
+.idea/
+*.iml
+.vscode/
+.DS_Store
