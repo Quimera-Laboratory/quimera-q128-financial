@@ -1,7 +1,8 @@
 # Quimera Q128 Financial & B3/BACEN Spark Engine
 
 [![CI & Online Maven Repository Deploy](https://github.com/Quimera-Laboratory/quimera-q128-financial/actions/workflows/ci-maven-deploy.yml/badge.svg)](https://github.com/Quimera-Laboratory/quimera-q128-financial/actions/workflows/ci-maven-deploy.yml)
-[![Release & Tagging](https://github.com/Quimera-Laboratory/quimera-q128-financial/actions/workflows/release.yml/badge.svg)](https://github.com/Quimera-Laboratory/quimera-q128-financial/actions/workflows/release.yml)
+[![Automatic Main Release & Maven Deploy](https://github.com/Quimera-Laboratory/quimera-q128-financial/actions/workflows/release.yml/badge.svg)](https://github.com/Quimera-Laboratory/quimera-q128-financial/actions/workflows/release.yml)
+[![Branch Flow Governance Guard](https://github.com/Quimera-Laboratory/quimera-q128-financial/actions/workflows/branch-flow-guard.yml/badge.svg)](https://github.com/Quimera-Laboratory/quimera-q128-financial/actions/workflows/branch-flow-guard.yml)
 
 Motor algébrico-categórico em **Scala 2.12 + Apache Spark 3.5 (Catalyst Whole-Stage Codegen)** para aritmética decimal exata de 128 bits (**Fibração de Grothendieck Q128**), exponenciação/logaritmo em ponto fixo e apropriação de fatores acumulados de indexadores (**CDI, SELIC, IPCA/NTN-B, IGP-M, Contratos SAC BACEN**) em carteiras massivas (**40+ milhões de contratos**) com complexidade estritamente constante **O(1)** por operação, **Zero Heap Allocation** e paridade bit-a-bit com o Caderno de Fórmulas da B3, normas do BACEN (COSIF / Resolução CMN 4.966) e ABNT NBR 5891.
 
@@ -129,3 +130,18 @@ sbt publish
 # Ou via Apache Maven
 mvn deploy -s .mvn/settings.xml -DskipTests
 ```
+
+---
+
+## Governança de Branches & Versionamento Automático
+
+O repositório opera com duas branches principais (`develop` e `main`) e aplica governança estrita via `.github/workflows/branch-flow-guard.yml` e `.github/CODEOWNERS`:
+
+1. **Fluxo Obrigatório (`feature/xxx -> develop -> main`):**
+   - Qualquer desenvolvimento deve ocorrer em uma branch no padrão `feature/xxx`.
+   - Pull Requests para `develop` só são aceitos se tiverem origem em `feature/xxx` (e publicam automaticamente um artefato `-SNAPSHOT` no repositório Maven ao serem integrados em `develop`).
+   - Pull Requests para `main` só são aceitos se tiverem origem exclusiva na branch `develop`.
+   - **Permissão Exclusiva do Dono (`@gemirson`):** Ninguém além do proprietário do repositório pode alterar essa sequência, fazer push direto em `develop`/`main` ou modificar os arquivos de governança em `.github/` (qualquer PR fora do padrão aberto por terceiros é fechado e bloqueado automaticamente pela esteira).
+2. **Geração Automática de Versão a Cada Atualização na `main`:**
+   - A cada novo dado/merge na branch `main`, o workflow `release.yml` calcula automaticamente a próxima versão semântica (`MAJOR.MINOR.PATCH`), executa toda a suíte de 77 testes, cria a tag Git `vX.Y.Z`, gera a GitHub Release oficial com os binários e publica a nova versão no repositório Maven online.
+

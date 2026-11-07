@@ -1,16 +1,14 @@
-name: CI & Online Maven Repository Deploy
+name: CI & Develop Snapshot Maven Deploy
 
 on:
   push:
     branches:
-      - main
-      - master
-    tags:
-      - "v*"
+      - develop
+      - "feature/**"
   pull_request:
     branches:
       - main
-      - master
+      - develop
   workflow_dispatch:
 
 permissions:
@@ -18,8 +16,8 @@ permissions:
   packages: write
 
 jobs:
-  build-test-and-deploy:
-    name: Build, Verify & Deploy to Maven Repo
+  build-test-and-snapshot:
+    name: Build, Test & Publish Develop Snapshot
     runs-on: ubuntu-latest
 
     steps:
@@ -38,30 +36,44 @@ jobs:
       - name: Setup SBT
         uses: sbt/setup-sbt@v1
 
+      - name: Determine Snapshot Version for Develop
+        id: snapver
+        run: |
+          git fetch --tags --force
+          LAST_TAG=$(git tag -l "v[0-9]*.[0-9]*.[0-9]*" --sort=-v:refname | head -n 1)
+          if [[ -z "$LAST_TAG" ]]; then
+            SNAP_VER="2.0.1-SNAPSHOT"
+          else
+            VERSION_CLEAN="${LAST_TAG#v}"
+            IFS='.' read -r MAJOR MINOR PATCH <<< "$VERSION_CLEAN"
+            PATCH=$((PATCH + 1))
+            SNAP_VER="${MAJOR}.${MINOR}.${PATCH}-SNAPSHOT"
+          fi
+          echo "snapshot_version=$SNAP_VER" >> "$GITHUB_OUTPUT"
+          echo "Snapshot Version: $SNAP_VER"
+
       - name: Compile & Run Full Test Suite (B3/BACEN/Q128 Parity & Zero-Heap)
+        env:
+          RELEASE_VERSION: ${{ steps.snapver.outputs.snapshot_version }}
         run: sbt clean compile test
 
       - name: Package Binary, Sources, Javadoc & POM
+        env:
+          RELEASE_VERSION: ${{ steps.snapver.outputs.snapshot_version }}
         run: sbt package packageSrc packageDoc makePom
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: quimera-q128-financial-maven-artifacts
+          name: quimera-q128-financial-ci-artifacts
           path: |
             target/scala-2.12/*.jar
             target/scala-2.12/*.pom
 
-      - name: Deploy to GitHub Packages Maven Repository
-        if: github.event_name != 'pull_request'
+      - name: Deploy Snapshot to GitHub Packages Maven Repository (on develop push)
+        if: github.event_name == 'push' && github.ref_name == 'develop'
         env:
+          RELEASE_VERSION: ${{ steps.snapver.outputs.snapshot_version }}
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: sbt publish
-
-      - name: Deploy to Sonatype Maven Central (Optional if Secrets Configured)
-        if: github.event_name != 'pull_request' && env.SONATYPE_USERNAME != '' && env.SONATYPE_PASSWORD != ''
-        env:
-          SONATYPE_USERNAME: ${{ secrets.SONATYPE_USERNAME }}
-          SONATYPE_PASSWORD: ${{ secrets.SONATYPE_PASSWORD }}
         run: sbt publish

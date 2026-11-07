@@ -1,18 +1,17 @@
-name: Release & Tagging
+name: Automatic Main Release & Maven Deploy
 
 on:
   push:
     branches:
       - main
-      - master
 
 permissions:
   contents: write
   packages: write
 
 jobs:
-  release:
-    name: Generate Tag, Release & Publish Maven Package
+  release-and-deploy:
+    name: Auto-Version on Main, Test, Tag & Deploy to Maven Repo
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -20,33 +19,56 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Determine Next Semantic Version & Tag
-        id: semver
-        uses: paulhatch/semantic-version@v5.4.0
-        with:
-          tag_prefix: "v"
-          major_pattern: "(MAJOR)|BREAKING CHANGE:"
-          minor_pattern: "feat:"
-          version_format: "${major}.${minor}.${patch}"
-          bump_each_commit: false
-          search_commit_body: true
-
-      - name: Check if new tag is needed
-        id: check_tag
+      - name: Calculate Next Semantic Version Automatically on Every Main Update
+        id: autover
         run: |
-          TAG="${{ steps.semver.outputs.version_tag }}"
-          echo "Generated tag candidate: $TAG"
-          if git rev-parse "$TAG" >/dev/null 2>&1; then
-            echo "Tag $TAG already exists in git history. Skipping creation."
-            echo "should_create=false" >> "$GITHUB_OUTPUT"
+          git fetch --tags --force
+          LAST_TAG=$(git tag -l "v[0-9]*.[0-9]*.[0-9]*" --sort=-v:refname | head -n 1)
+          if [[ -z "$LAST_TAG" ]]; then
+            LAST_TAG="v2.0.0"
+            COMMIT_LOG=$(git log --pretty=format:"%s %b" HEAD)
           else
-            echo "should_create=true" >> "$GITHUB_OUTPUT"
-            echo "tag_name=$TAG" >> "$GITHUB_OUTPUT"
-            echo "release_version=${TAG#v}" >> "$GITHUB_OUTPUT"
+            # Se o HEAD atual já possui exatamente uma tag de release criada pelo bot, evita loop infinito
+            HEAD_TAG=$(git tag --points-at HEAD | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)
+            if [[ -n "$HEAD_TAG" ]]; then
+              echo "Commit atual já possui a tag $HEAD_TAG. Ignorando geração duplicada."
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            COMMIT_LOG=$(git log --pretty=format:"%s %b" "${LAST_TAG}..HEAD")
           fi
 
+          VERSION_CLEAN="${LAST_TAG#v}"
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$VERSION_CLEAN"
+
+          if echo "$COMMIT_LOG" | grep -Eq "(BREAKING CHANGE:|MAJOR:|!:)" ; then
+            MAJOR=$((MAJOR + 1))
+            MINOR=0
+            PATCH=0
+          elif echo "$COMMIT_LOG" | grep -Eq "(^feat(\(.*\))?:|Merge pull request .* from .*/feature/)" ; then
+            MINOR=$((MINOR + 1))
+            PATCH=0
+          else
+            PATCH=$((PATCH + 1))
+          fi
+
+          NEW_VERSION="${MAJOR}.${MINOR}.${PATCH}"
+          NEW_TAG="v${NEW_VERSION}"
+
+          # Garante unicidade caso a tag já exista
+          while git rev-parse "$NEW_TAG" >/dev/null 2>&1; do
+            PATCH=$((PATCH + 1))
+            NEW_VERSION="${MAJOR}.${MINOR}.${PATCH}"
+            NEW_TAG="v${NEW_VERSION}"
+          done
+
+          echo "Última tag: $LAST_TAG -> Nova versão gerada automaticamente: $NEW_TAG"
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
+          echo "tag_name=$NEW_TAG" >> "$GITHUB_OUTPUT"
+          echo "release_version=$NEW_VERSION" >> "$GITHUB_OUTPUT"
+
       - name: Setup JDK 17 (Temurin)
-        if: steps.check_tag.outputs.should_create == 'true'
+        if: steps.autover.outputs.should_release == 'true'
         uses: actions/setup-java@v4
         with:
           distribution: "temurin"
@@ -54,31 +76,45 @@ jobs:
           cache: "sbt"
 
       - name: Setup SBT
-        if: steps.check_tag.outputs.should_create == 'true'
+        if: steps.autover.outputs.should_release == 'true'
         uses: sbt/setup-sbt@v1
 
-      - name: Build & Publish Versioned Artifact to Online Maven Repository
-        if: steps.check_tag.outputs.should_create == 'true'
+      - name: Run Full Test Suite & Package Versioned Release
+        if: steps.autover.outputs.should_release == 'true'
         env:
-          RELEASE_VERSION: ${{ steps.check_tag.outputs.release_version }}
+          RELEASE_VERSION: ${{ steps.autover.outputs.release_version }}
+        run: sbt clean compile test package packageSrc packageDoc makePom
+
+      - name: Deploy Versioned Release to Online Maven Repository (GitHub Packages)
+        if: steps.autover.outputs.should_release == 'true'
+        env:
+          RELEASE_VERSION: ${{ steps.autover.outputs.release_version }}
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: sbt package packageSrc packageDoc makePom publish
+        run: sbt publish
 
-      - name: Create Git Tag
-        if: steps.check_tag.outputs.should_create == 'true'
+      - name: Deploy to Sonatype Maven Central (Optional if Secrets Configured)
+        if: steps.autover.outputs.should_release == 'true' && env.SONATYPE_USERNAME != '' && env.SONATYPE_PASSWORD != ''
+        env:
+          RELEASE_VERSION: ${{ steps.autover.outputs.release_version }}
+          SONATYPE_USERNAME: ${{ secrets.SONATYPE_USERNAME }}
+          SONATYPE_PASSWORD: ${{ secrets.SONATYPE_PASSWORD }}
+        run: sbt publish
+
+      - name: Create & Push Git Tag
+        if: steps.autover.outputs.should_release == 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git tag -a "${{ steps.check_tag.outputs.tag_name }}" -m "Release ${{ steps.check_tag.outputs.tag_name }}"
-          git push origin "${{ steps.check_tag.outputs.tag_name }}"
+          git tag -a "${{ steps.autover.outputs.tag_name }}" -m "Release ${{ steps.autover.outputs.tag_name }}"
+          git push origin "${{ steps.autover.outputs.tag_name }}"
 
-      - name: Create GitHub Release
-        if: steps.check_tag.outputs.should_create == 'true'
+      - name: Create GitHub Release with Maven Artifacts
+        if: steps.autover.outputs.should_release == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.check_tag.outputs.tag_name }}
-          name: Release ${{ steps.check_tag.outputs.tag_name }}
+          tag_name: ${{ steps.autover.outputs.tag_name }}
+          name: Release ${{ steps.autover.outputs.tag_name }}
           generate_release_notes: true
           draft: false
           prerelease: false

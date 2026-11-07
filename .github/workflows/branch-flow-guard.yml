@@ -1,0 +1,108 @@
+name: Branch Flow Governance Guard (feature/* -> develop -> main)
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+    branches:
+      - main
+      - develop
+  push:
+    branches-ignore:
+      - "v*"
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+env:
+  REPO_OWNER_USER: "gemirson"
+
+jobs:
+  enforce-branch-hierarchy:
+    name: Validate Branch Sequence (feature/* -> develop -> main)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Validate Pull Request Flow & Governance Protection
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          echo "================================================================="
+          echo "Auditoria de Fluxo de Branches Quimera-Laboratory"
+          echo "Autor (Actor): $ACTOR | Dono do Repo: $REPO_OWNER_USER"
+          echo "Origem (head): $HEAD_REF  --->  Destino (base): $BASE_REF"
+          echo "================================================================="
+
+          # 1. Proteção estrita dos arquivos de governança (.github/workflows e CODEOWNERS)
+          CHANGED_GOV_FILES=$(git diff --name-only origin/$BASE_REF...HEAD | grep -E '^(\.github/workflows/|\.github/CODEOWNERS)' || true)
+          if [[ -n "$CHANGED_GOV_FILES" && "$ACTOR" != "$REPO_OWNER_USER" ]]; then
+            MSG="⛔ **Bloqueio de Segurança:** Apenas o dono do repositório (\`@$REPO_OWNER_USER\`) tem permissão para alterar a esteira CI/CD ou regras de governança de branches (\`.github/\`)."
+            gh pr comment "$PR_NUMBER" --body "$MSG" || true
+            gh pr close "$PR_NUMBER" || true
+            echo "::error::$MSG"
+            exit 1
+          fi
+
+          # 2. Bypass exclusivo para o dono do repositório (@gemirson)
+          if [[ "$ACTOR" == "$REPO_OWNER_USER" ]]; then
+            echo "✅ Dono do repositório (@$REPO_OWNER_USER) autenticado. Permissão total concedida."
+            exit 0
+          fi
+
+          # 3. Regra 1: Para 'develop', a branch de origem DEVE seguir o padrão 'feature/*'
+          if [[ "$BASE_REF" == "develop" ]]; then
+            if [[ ! "$HEAD_REF" =~ ^feature/.+ ]]; then
+              MSG="⛔ **Fluxo de Branch Inválido:** Pull Requests para \`develop\` devem obrigatoriamente partir de uma branch no padrão \`feature/xxx\` (recebido: \`$HEAD_REF\`). A sequência obrigatória é \`feature/xxx -> develop -> main\`."
+              gh pr comment "$PR_NUMBER" --body "$MSG" || true
+              gh pr close "$PR_NUMBER" || true
+              echo "::error::$MSG"
+              exit 1
+            fi
+            echo "✅ Fluxo válido: $HEAD_REF -> develop"
+          fi
+
+          # 4. Regra 2: Para 'main', a branch de origem DEVE ser exclusivamente 'develop'
+          if [[ "$BASE_REF" == "main" ]]; then
+            if [[ "$HEAD_REF" != "develop" ]]; then
+              MSG="⛔ **Fluxo de Branch Inválido:** Pull Requests para \`main\` devem obrigatoriamente partir da branch \`develop\` (recebido: \`$HEAD_REF\`). Ninguém além do dono do repositório (\`@$REPO_OWNER_USER\`) pode alterar a sequência \`feature/xxx -> develop -> main\`."
+              gh pr comment "$PR_NUMBER" --body "$MSG" || true
+              gh pr close "$PR_NUMBER" || true
+              echo "::error::$MSG"
+              exit 1
+            fi
+            echo "✅ Fluxo válido: develop -> main"
+          fi
+
+      - name: Validate Direct Push & Branch Naming Convention
+        if: github.event_name == 'push'
+        env:
+          ACTOR: ${{ github.actor }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          echo "================================================================="
+          echo "Auditoria de Push em Branch: $REF_NAME (Actor: $ACTOR)"
+          echo "================================================================="
+
+          # Dono do repositório (@gemirson) e bot de release têm permissão total
+          if [[ "$ACTOR" == "$REPO_OWNER_USER" || "$ACTOR" == "github-actions[bot]" ]]; then
+            echo "✅ Push autorizado para @$ACTOR na branch $REF_NAME."
+            exit 0
+          fi
+
+          # Qualquer outro usuário só pode fazer push direto em branches 'feature/*'
+          if [[ ! "$REF_NAME" =~ ^feature/.+ ]]; then
+            echo "::error::⛔ Push direto negado na branch '$REF_NAME'. Apenas o dono do repositório (@$REPO_OWNER_USER) pode alterar '$REF_NAME' diretamente. Crie uma branch 'feature/xxx' e abra um Pull Request seguindo a sequência: feature/xxx -> develop -> main."
+            exit 1
+          fi
+
+          echo "✅ Branch '$REF_NAME' segue o padrão obrigatório 'feature/xxx'."

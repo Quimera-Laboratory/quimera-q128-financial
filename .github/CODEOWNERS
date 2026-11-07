@@ -1,0 +1,6 @@
+# Somente o dono do repositório (@gemirson) pode aprovar alterações na estrutura,
+# esteiras de CI/CD, regras de governança de branches e código-fonte.
+*                   @gemirson
+/.github/           @gemirson
+/build.sbt          @gemirson
+/pom.xml            @gemirson
